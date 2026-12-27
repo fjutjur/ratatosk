@@ -96,25 +96,18 @@ NEEDS_RE = re.compile(r"^Needs:(.*)$", re.MULTILINE)
 BIDI_CONTROLS = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
 # The frame is found by its form. Any zone's short name fits, so a frame from a host with another
 # display zone still parses. Rows are matched by recipient, issue and ask, never by time.
-FRAME_HEADER_RE = re.compile(
-    r"┌─ Ratatosk routed ∙ \d{4}-\d\d-\d\d \d\d:\d\d:\d\d (?:UTC|"
+FRAME_TIMESTAMP = (
+    r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d (?:UTC|"
     + ZONE_ABBREVIATION
-    + r" \(\d\d:\d\d:\d\d UTC\))\Z"
+    + r" \(\d\d:\d\d:\d\d UTC\))"
 )
+FRAME_HEADER_RE = re.compile(r"┌─ Ratatosk routed ∙ " + FRAME_TIMESTAMP + r"\Z")
 FRAME_ROW_RE = re.compile(
     rf"([├└])({ROUTE_LINE}|{ROUTE_LINE_RUNG}) (.+?) \| issue: (\S+) \| needs: (.+?)( ─┐)?\Z"
 )
-CHECKED_HEADER_RE = re.compile(
-    r"┌─ Ratatosk checked ∙ \d{4}-\d\d-\d\d \d\d:\d\d:\d\d (?:UTC|"
-    + ZONE_ABBREVIATION
-    + r" \(\d\d:\d\d:\d\d UTC\))\Z"
-)
+CHECKED_HEADER_RE = re.compile(r"┌─ Ratatosk checked ∙ " + FRAME_TIMESTAMP + r"\Z")
 CHECKED_ROW = "└── no onward routes ─┐"
-UPDATE_HEADER_RE = re.compile(
-    r"╔═ Ratatosk PROTOCOL UPDATE ∙ \d{4}-\d\d-\d\d \d\d:\d\d:\d\d (?:UTC|"
-    + ZONE_ABBREVIATION
-    + r" \(\d\d:\d\d:\d\d UTC\)) ═+╗\Z"
-)
+UPDATE_HEADER_RE = re.compile(r"╔═ Ratatosk PROTOCOL UPDATE ∙ " + FRAME_TIMESTAMP + r" ═+╗\Z")
 
 
 class Refused(RatatoskError):
@@ -702,11 +695,7 @@ def route(
     when: datetime | None = None,
 ) -> dict[str, Any]:
     issue = _issue_id(issue)
-    destinations: list[str] = []
-    for text in recipients:
-        destination = parse_destination(text)
-        if destination not in destinations:
-            destinations.append(destination)
+    destinations = list(dict.fromkeys(parse_destination(text) for text in recipients))
     if identity.display in destinations:
         raise Refused("route to another team; to pair the owner with ourselves, use --to owner alone")
     try:
@@ -794,7 +783,7 @@ def route(
         "comment_id": comment["id"],
         "comment_reused": reused,
         "labels_added": added,
-        "routes": [{"to": r.destination, "needs": r.needs} for r in rows],
+        "routes": stored,
         "pending_routes": len(combined),
         "doorbell": None if asked else doorbell(identity, issue, destinations, session),
         "receipt": frame,
@@ -1026,43 +1015,25 @@ def _valid_digest(value: object) -> bool:
     return isinstance(value, str) and (value == "" or SHA256_RE.fullmatch(value) is not None)
 
 
+_PENDING_FIELDS = (
+    "destination", "previous_sha256", "previous_version",
+    "protocol_sha256", "protocol_version", "ratatosk_version",
+)
+
+
 def _pending_to_dict(update: ProtocolUpdate, created: str) -> dict[str, str]:
-    return {
-        "created": created,
-        "destination": update.destination,
-        "previous_sha256": update.previous_sha256,
-        "previous_version": update.previous_version,
-        "protocol_sha256": update.protocol_sha256,
-        "protocol_version": update.protocol_version,
-        "ratatosk_version": update.ratatosk_version,
-    }
+    fields = {name: getattr(update, name) for name in _PENDING_FIELDS}
+    return {"created": created, **fields}
 
 
 def _pending_from_dict(raw: object) -> ProtocolUpdate | None:
-    if not isinstance(raw, dict):
+    if not isinstance(raw, dict) or set(raw) != {"created", *_PENDING_FIELDS}:
         return None
-    expected = {
-        "created",
-        "destination",
-        "previous_sha256",
-        "previous_version",
-        "protocol_sha256",
-        "protocol_version",
-        "ratatosk_version",
-    }
-    if set(raw) != expected or not isinstance(raw["created"], str):
+    if not isinstance(raw["created"], str):
         return None
     try:
-        return validate_protocol_update(
-            ProtocolUpdate(
-                destination=raw["destination"],
-                protocol_version=raw["protocol_version"],
-                protocol_sha256=raw["protocol_sha256"],
-                ratatosk_version=raw["ratatosk_version"],
-                previous_version=raw["previous_version"],
-                previous_sha256=raw["previous_sha256"],
-            )
-        )
+        fields = {name: raw[name] for name in _PENDING_FIELDS}
+        return validate_protocol_update(ProtocolUpdate(**fields))
     except DataError:
         return None
 
@@ -1331,7 +1302,6 @@ def record_protocol_read(
     now = when if when is not None else _now()
     stamp = _iso(now)
     path = protocol_state_path(state_dir, root)
-    updated = False
     update: ProtocolUpdate | None = None
     try:
         with _flock(path.with_suffix(".lock")):
@@ -1341,32 +1311,22 @@ def record_protocol_read(
             prev_sha = state["protocol_sha256"]
             sess_entry = state["sessions"].get(session) if session else None
             existing_pending = _pending_from_dict(state["pending"].get(session))
-            if prev_sha != installed_sha:
-                updated = True
-                if identity is not None and not settled:
-                    update = ProtocolUpdate(
-                        destination=identity.display,
-                        protocol_version=installed_ver,
-                        protocol_sha256=installed_sha,
-                        ratatosk_version=release_ver,
-                        previous_version=prev_ver if prev_sha else "",
-                        previous_sha256=prev_sha,
-                    )
-            elif session and sess_entry is not None and sess_entry["protocol_sha256"] != installed_sha:
-                updated = True
-                s_sha = sess_entry["protocol_sha256"]
-                s_ver = sess_entry.get("protocol_version", "") if s_sha else ""
-                if identity is not None and not settled:
-                    update = ProtocolUpdate(
-                        destination=identity.display,
-                        protocol_version=installed_ver,
-                        protocol_sha256=installed_sha,
-                        ratatosk_version=release_ver,
-                        previous_version=s_ver,
-                        previous_sha256=s_sha,
-                    )
-            elif not settled and existing_pending is not None and existing_pending.protocol_sha256 == installed_sha:
-                update = existing_pending
+            if prev_sha == installed_sha and sess_entry is not None:
+                prev_sha = sess_entry["protocol_sha256"]
+                prev_ver = sess_entry.get("protocol_version", "")
+            updated = prev_sha != installed_sha
+            if updated and identity is not None and not settled:
+                update = ProtocolUpdate(
+                    destination=identity.display,
+                    protocol_version=installed_ver,
+                    protocol_sha256=installed_sha,
+                    ratatosk_version=release_ver,
+                    previous_version=prev_ver if prev_sha else "",
+                    previous_sha256=prev_sha,
+                )
+            elif not updated and not settled and existing_pending is not None:
+                if existing_pending.protocol_sha256 == installed_sha:
+                    update = existing_pending
             state["protocol_version"] = installed_ver
             state["protocol_sha256"] = installed_sha
             state["read_at"] = stamp
@@ -1539,6 +1499,20 @@ def scan(
         warnings.append("warning: the Claude Stop hook is missing; run: ratatoskctl hook install")
     if identity.endpoint not in identity.live_endpoints:
         warnings.append(f"warning: {identity.endpoint} is not in this host's endpoint registry")
+
+    def start_result(source: str, ids: list[str] | None, headline: str) -> dict[str, Any]:
+        return {
+            "ok": ids is not None,
+            "command": "scan",
+            "phase": phase,
+            "source": source,
+            "endpoint": identity.display,
+            "inbound": ids,
+            "orphans": None,
+            "receipt": None,
+            "lines": [headline, *warnings],
+        }
+
     silent: WatcherSilent | None = None
     if phase == "start" and not (live or details):
         try:
@@ -1547,38 +1521,18 @@ def scan(
             # A silent watcher's relay may be old. Ask Linear, as --live does.
             silent = exc
         except RelayUnavailable as exc:
-            return {
-                "ok": False,
-                "command": "scan",
-                "phase": phase,
-                "source": "relay",
-                "endpoint": identity.display,
-                "inbound": None,
-                "orphans": None,
-                "receipt": None,
-                "lines": [
-                    f"Ratatosk start scan · {identity.display}: inbound unknown · relay unavailable ({exc}) "
-                    "· run: ratatoskctl scan --live",
-                    *warnings,
-                ],
-            }
+            return start_result(
+                "relay", None,
+                f"Ratatosk start scan · {identity.display}: inbound unknown · relay unavailable ({exc}) "
+                "· run: ratatoskctl scan --live",
+            )
         else:
             headline = f"Ratatosk start scan · {identity.display}: {len(pending)} inbound"
             if pending:
                 headline += f" ({', '.join(pending)})"
             headline += f" · from watcher relay, {changed} · "
             headline += ORPHANS_NOT_CLAIMED if identity.linear_teams == () else "orphans checked at close"
-            return {
-                "ok": True,
-                "command": "scan",
-                "phase": phase,
-                "source": "relay",
-                "endpoint": identity.display,
-                "inbound": pending,
-                "orphans": None,
-                "receipt": None,
-                "lines": [headline, *warnings],
-            }
+            return start_result("relay", pending, headline)
     try:
         inbound = linear.scan(INBOUND_QUERY, {"label": identity.label}, cap=SCAN_ISSUE_CAP)
         orphans: list[dict[str, Any]] | None = None
@@ -1599,21 +1553,11 @@ def scan(
             warnings.append(f"warning: {IDENTITY_NAME} has no linear_teams key; orphan detection is off")
     except LinearAgentError as exc:
         if silent is not None:
-            return {
-                "ok": False,
-                "command": "scan",
-                "phase": phase,
-                "source": "linear",
-                "endpoint": identity.display,
-                "inbound": None,
-                "orphans": None,
-                "receipt": None,
-                "lines": [
-                    f"Ratatosk start scan · {identity.display}: inbound unknown · {silent} "
-                    f"· Linear unavailable ({exc})",
-                    *warnings,
-                ],
-            }
+            return start_result(
+                "linear", None,
+                f"Ratatosk start scan · {identity.display}: inbound unknown · {silent} "
+                f"· Linear unavailable ({exc})",
+            )
         raise Incomplete(f"scan incomplete: {exc}") from None
 
     ids = lambda nodes: ", ".join(node["identifier"] for node in nodes)

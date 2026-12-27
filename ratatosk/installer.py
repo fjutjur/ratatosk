@@ -26,7 +26,6 @@ from .config import (
     ROUTE_HOST_RE,
     SESSION_RE,
     SOCKET_RE,
-    UUID_RE,
     absolute_path,
     bounded_integer,
     config_object,
@@ -35,6 +34,7 @@ from .config import (
     matched_text,
     validate_label_prefix,
     validate_linear_endpoint,
+    validate_team_ids,
 )
 from .egress_proxy import HOST_RE
 from .heartbeat import default_max_age
@@ -362,15 +362,7 @@ def load_install_manifest(path: Path) -> InstallManifest:
     ):
         raise ConfigError("linear endpoint must use a valid HTTPS host on port 443")
 
-    team_values = raw["team_ids"]
-    if not isinstance(team_values, list) or not 1 <= len(team_values) <= 32:
-        raise ConfigError("install team ids must contain 1 to 32 entries")
-    team_ids = tuple(
-        matched_text(item, UUID_RE, f"team id {index}")
-        for index, item in enumerate(team_values)
-    )
-    if len(set(team_ids)) != len(team_ids):
-        raise ConfigError("install team ids must be unique")
+    team_ids = validate_team_ids(raw["team_ids"], "install")
 
     profile_values = raw["reader_profiles"]
     if not isinstance(profile_values, list) or not 1 <= len(profile_values) <= 16:
@@ -381,7 +373,20 @@ def load_install_manifest(path: Path) -> InstallManifest:
     # A lane may appear under several profiles (a shared team inbox), once per profile.
     lane_limits: dict[str, int] = {}
     lane_ringable: dict[str, bool] = {}
-    tmux_targets: set[tuple[str, str, str | None, str | None, str]] = set()
+    # Users are unique and each profile has one connection, so (user, session)
+    # identifies a target even when diagnostics use the same profile.
+    tmux_targets: set[tuple[str, str]] = set()
+
+    def check_delivery(delivery: dict[str, object], user: str, user_dir: Path, log_name: str) -> None:
+        if delivery["type"] == "log":
+            if Path(str(delivery["path"])).parent != user_dir / ".local/state/ratatosk":
+                raise ConfigError(f"{log_name} is outside the reader writable root")
+        else:
+            target = (user, str(delivery["session"]))
+            if target in tmux_targets:
+                raise ConfigError("tmux delivery targets must be unique")
+            tmux_targets.add(target)
+
     for profile_index, value in enumerate(profile_values):
         profile_raw = config_object(
             value,
@@ -428,24 +433,7 @@ def load_install_manifest(path: Path) -> InstallManifest:
                 raise ConfigError(f"reader profile {profile_id} lists lane {lane_id} twice")
             profile_lane_ids.add(lane_id)
             delivery = _parse_delivery(lane_raw["delivery"], lane_id, tmux)
-            if delivery["type"] == "log" and Path(str(delivery["path"])).parent != (
-                home / ".local/state/ratatosk"
-            ):
-                raise ConfigError("log delivery path is outside the reader writable root")
-            if delivery["type"] == "tmux":
-                assert tmux is not None
-                target = (
-                    user,
-                    str(tmux["binary"]),
-                    tmux["socket_name"] if isinstance(tmux["socket_name"], str) else None,
-                    tmux["socket_directory"]
-                    if isinstance(tmux["socket_directory"], str)
-                    else None,
-                    str(delivery["session"]),
-                )
-                if target in tmux_targets:
-                    raise ConfigError("tmux delivery targets must be unique")
-                tmux_targets.add(target)
+            check_delivery(delivery, user, home, "log delivery path")
             issue_limit = bounded_integer(lane_raw["issue_limit"], 1, 50, "issue limit")
             if lane_limits.setdefault(lane_id, issue_limit) != issue_limit:
                 raise ConfigError(f"shared lane {lane_id} issue limits must match")
@@ -496,25 +484,7 @@ def load_install_manifest(path: Path) -> InstallManifest:
         if len(profile.lanes) >= 32:
             raise ConfigError("diagnostics exceeds the reader profile lane cap")
         delivery = _parse_delivery(diagnostics_raw["delivery"], diagnostics_id, profile.tmux)
-        if delivery["type"] == "log" and Path(str(delivery["path"])).parent != (
-            profile.home / ".local/state/ratatosk"
-        ):
-            raise ConfigError("diagnostics log path is outside the reader writable root")
-        if delivery["type"] == "tmux":
-            assert profile.tmux is not None
-            target = (
-                profile.user,
-                str(profile.tmux["binary"]),
-                profile.tmux["socket_name"]
-                if isinstance(profile.tmux["socket_name"], str)
-                else None,
-                profile.tmux["socket_directory"]
-                if isinstance(profile.tmux["socket_directory"], str)
-                else None,
-                str(delivery["session"]),
-            )
-            if target in tmux_targets:
-                raise ConfigError("tmux delivery targets must be unique")
+        check_delivery(delivery, profile.user, profile.home, "diagnostics log path")
         diagnostics_limit = bounded_integer(
             diagnostics_raw["issue_limit"],
             1,
@@ -713,17 +683,8 @@ def render_artifacts(manifest: InstallManifest) -> tuple[Artifact, ...]:
         *(path.relative_to(root) for path in sorted((root / "ratatosk").glob("*.py"))),
         *(
             path.relative_to(root)
-            for path in sorted((root / "deploy/systemd").glob("*"))
-            if path.is_file()
-        ),
-        *(
-            path.relative_to(root)
-            for path in sorted((root / "deploy/nftables").glob("*"))
-            if path.is_file()
-        ),
-        *(
-            path.relative_to(root)
-            for path in sorted((root / "deploy/tmpfiles").glob("*"))
+            for directory in ("deploy/systemd", "deploy/nftables", "deploy/tmpfiles")
+            for path in sorted((root / directory).glob("*"))
             if path.is_file()
         ),
         *(Path("docs") / name for name in DOC_FILES),
@@ -759,43 +720,18 @@ def render_artifacts(manifest: InstallManifest) -> tuple[Artifact, ...]:
             0o644,
         )
     )
-    for name in DOC_FILES:
+    documentation = [
+        *(Path("docs") / name for name in DOC_FILES),
+        Path("README.md"),
+        Path("LICENSE"),
+        Path("NOTICE"),
+        Path("examples/install-host.example.json"),
+        Path("examples/receipt.example.json"),
+    ]
+    for relative in documentation:
         artifacts.append(
-            _artifact(
-                f"/usr/local/share/doc/ratatosk/{name}",
-                (root / "docs" / name).read_bytes(),
-                0o644,
-            )
+            _artifact(f"/usr/local/share/doc/ratatosk/{relative.name}", (root / relative).read_bytes(), 0o644)
         )
-    artifacts.extend(
-        (
-            _artifact(
-                "/usr/local/share/doc/ratatosk/README.md",
-                (root / "README.md").read_bytes(),
-                0o644,
-            ),
-            _artifact(
-                "/usr/local/share/doc/ratatosk/LICENSE",
-                (root / "LICENSE").read_bytes(),
-                0o644,
-            ),
-            _artifact(
-                "/usr/local/share/doc/ratatosk/NOTICE",
-                (root / "NOTICE").read_bytes(),
-                0o644,
-            ),
-            _artifact(
-                "/usr/local/share/doc/ratatosk/install-host.example.json",
-                (root / "examples/install-host.example.json").read_bytes(),
-                0o644,
-            ),
-            _artifact(
-                "/usr/local/share/doc/ratatosk/receipt.example.json",
-                (root / "examples/receipt.example.json").read_bytes(),
-                0o644,
-            ),
-        )
-    )
     for unit in sorted((root / "deploy/systemd").iterdir()):
         if unit.is_file() and not unit.name.endswith(".example"):
             artifacts.append(
@@ -908,22 +844,25 @@ def _expected_ids(artifact: Artifact) -> tuple[int, int] | None:
         return None
 
 
-def _artifact_action(root: Path, artifact: Artifact) -> str:
-    target = _target_path(root, artifact.path)
+def _existing_metadata(target: Path, kind: str) -> os.stat_result | None:
     try:
         metadata = target.lstat()
     except FileNotFoundError:
-        return "create"
+        return None
     except OSError as exc:
-        raise ConfigError("installation target metadata is unavailable") from exc
-    if (
-        not stat.S_ISREG(metadata.st_mode)
-        or stat.S_ISLNK(metadata.st_mode)
-        or metadata.st_nlink != 1
-    ):
-        raise ConfigError("installation target is not a single-link regular file")
+        raise ConfigError(f"{kind} metadata is unavailable") from exc
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+        raise ConfigError(f"{kind} is not a single-link regular file")
     if metadata.st_size > MAX_EXISTING_ARTIFACT_BYTES:
-        raise ConfigError("installation target exceeds the backup size cap")
+        raise ConfigError(f"{kind} exceeds the backup size cap")
+    return metadata
+
+
+def _artifact_action(root: Path, artifact: Artifact) -> str:
+    target = _target_path(root, artifact.path)
+    metadata = _existing_metadata(target, "installation target")
+    if metadata is None:
+        return "create"
     try:
         content_matches = target.read_bytes() == artifact.content
     except OSError as exc:
@@ -939,17 +878,7 @@ def _artifact_action(root: Path, artifact: Artifact) -> str:
 def _retired_action(root: Path, path: Path) -> str:
     """Return ``remove`` for a retired file that is still installed, else ``absent``."""
     target = _target_path(root, path)
-    try:
-        metadata = target.lstat()
-    except FileNotFoundError:
-        return "absent"
-    except OSError as exc:
-        raise ConfigError("retired file metadata is unavailable") from exc
-    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
-        raise ConfigError("retired file is not a single-link regular file")
-    if metadata.st_size > MAX_EXISTING_ARTIFACT_BYTES:
-        raise ConfigError("retired file exceeds the backup size cap")
-    return "remove"
+    return "absent" if _existing_metadata(target, "retired file") is None else "remove"
 
 
 def _account_state(user: str, group: str) -> dict[str, object]:
@@ -996,6 +925,14 @@ def _profile_account_state(profile: ReaderProfile) -> dict[str, object]:
     if pwd.getpwnam(profile.user).pw_dir != str(profile.home):
         state["status"] = "mismatch"
     return state
+
+
+def _account_states(manifest: InstallManifest) -> list[dict[str, object]]:
+    return [
+        _service_account_state(SERVICE_USER),
+        _service_account_state(EGRESS_USER),
+        *(_profile_account_state(profile) for profile in manifest.reader_profiles),
+    ]
 
 
 def _credential_source_ok(path: Path) -> bool:
@@ -1050,11 +987,7 @@ def build_plan(config_path: Path, root: Path) -> dict[str, object]:
         counts["remove"] += int(action == "remove")
         retired_files.append({"path": str(path), "action": action})
     live = target_root == SYSTEM_ROOT
-    accounts = [
-        _service_account_state(SERVICE_USER),
-        _service_account_state(EGRESS_USER),
-        *(_profile_account_state(profile) for profile in manifest.reader_profiles),
-    ] if live else []
+    accounts = _account_states(manifest) if live else []
     pre_apply_actions = [
         [
             "/usr/sbin/useradd",
@@ -1150,19 +1083,23 @@ def build_plan(config_path: Path, root: Path) -> dict[str, object]:
 def _preflight_parents(root: Path, paths: Iterable[Path]) -> None:
     for path in paths:
         target = _target_path(root, path)
-        current = root
-        for part in target.relative_to(root).parts[:-1]:
-            current = current / part
-            try:
-                metadata = current.lstat()
-            except FileNotFoundError:
-                break
-            if not stat.S_ISDIR(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode):
-                raise ConfigError("installation path contains a non-directory or symlink")
-            if root == SYSTEM_ROOT and (
-                metadata.st_uid != 0 or stat.S_IMODE(metadata.st_mode) & 0o022
-            ):
+        _check_parents(root, target, "installation", production=root == SYSTEM_ROOT)
+
+
+def _check_parents(root: Path, target: Path, kind: str, *, production: bool) -> None:
+    current = root
+    for part in target.relative_to(root).parts[:-1]:
+        current = current / part
+        try:
+            metadata = current.lstat()
+        except FileNotFoundError:
+            break
+        if not stat.S_ISDIR(metadata.st_mode):
+            raise ConfigError(f"{kind} path contains a non-directory or symlink")
+        if production and (metadata.st_uid != 0 or stat.S_IMODE(metadata.st_mode) & 0o022):
+            if kind == "installation":
                 raise ConfigError("production installation path is not root-controlled")
+            raise ConfigError("rollback path is not root-controlled")
 
 
 def _make_parents(root: Path, artifacts: tuple[Artifact, ...]) -> None:
@@ -1190,12 +1127,7 @@ def _production_preconditions(manifest: InstallManifest) -> None:
     for binary in required_binaries:
         if not binary.is_file() or not os.access(binary, os.X_OK):
             raise ConfigError("production host is missing a required executable")
-    account_states = [
-        _service_account_state(SERVICE_USER),
-        _service_account_state(EGRESS_USER),
-        *(_profile_account_state(profile) for profile in manifest.reader_profiles),
-    ]
-    if any(state["status"] != "present" for state in account_states):
+    if any(state["status"] != "present" for state in _account_states(manifest)):
         raise ConfigError("required production account is missing or mismatched")
 
 
@@ -1206,19 +1138,7 @@ def _check_rollback_destination(path: Path, *, production: bool) -> None:
         or path == SYSTEM_ROOT
     ):
         raise ConfigError("rollback directory must be an absolute normalized non-root path")
-    current = SYSTEM_ROOT
-    for part in path.relative_to(SYSTEM_ROOT).parts[:-1]:
-        current = current / part
-        try:
-            metadata = current.lstat()
-        except FileNotFoundError:
-            break
-        if not stat.S_ISDIR(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode):
-            raise ConfigError("rollback path contains a non-directory or symlink")
-        if production and (
-            metadata.st_uid != 0 or stat.S_IMODE(metadata.st_mode) & 0o022
-        ):
-            raise ConfigError("rollback path is not root-controlled")
+    _check_parents(SYSTEM_ROOT, path, "rollback", production=production)
 
 
 def apply_plan(config_path: Path, root: Path, rollback_dir: Path) -> dict[str, object]:
@@ -1351,49 +1271,26 @@ def doctor(config_path: Path, root: Path) -> dict[str, object]:
     target_root = _checked_root(root, "target root")
     artifacts = render_artifacts(manifest)
     checks: list[dict[str, object]] = []
+
+    def check(identifier: str, passed: bool) -> None:
+        checks.append({"id": identifier, "status": "pass" if passed else "fail"})
+
     for artifact in artifacts:
         try:
-            action = _artifact_action(target_root, artifact)
+            unchanged = _artifact_action(target_root, artifact) == "unchanged"
         except ConfigError:
-            action = "unsafe"
-        checks.append(
-            {
-                "id": f"file:{artifact.path}",
-                "status": "pass" if action == "unchanged" else "fail",
-            }
-        )
+            unchanged = False
+        check(f"file:{artifact.path}", unchanged)
     for path in RETIRED_FILES:
         try:
-            retired_action = _retired_action(target_root, path)
+            absent = _retired_action(target_root, path) == "absent"
         except ConfigError:
-            retired_action = "unsafe"
-        checks.append(
-            {
-                "id": f"retired:{path}",
-                "status": "pass" if retired_action == "absent" else "fail",
-            }
-        )
+            absent = False
+        check(f"retired:{path}", absent)
     if target_root == SYSTEM_ROOT:
-        account_states = [
-            _service_account_state(SERVICE_USER),
-            _service_account_state(EGRESS_USER),
-            *(_profile_account_state(profile) for profile in manifest.reader_profiles),
-        ]
-        for state in account_states:
-            checks.append(
-                {
-                    "id": f"account:{state['user']}:{state['group']}",
-                    "status": "pass" if state["status"] == "present" else "fail",
-                }
-            )
-        checks.append(
-            {
-                "id": "credential-source-metadata",
-                "status": "pass"
-                if _credential_source_ok(manifest.credential_source_path)
-                else "fail",
-            }
-        )
+        for state in _account_states(manifest):
+            check(f"account:{state['user']}:{state['group']}", state["status"] == "present")
+        check("credential-source-metadata", _credential_source_ok(manifest.credential_source_path))
     else:
         checks.append({"id": "live-host-metadata", "status": "not_applicable"})
     ok = all(check["status"] in {"pass", "not_applicable"} for check in checks)

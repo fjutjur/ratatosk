@@ -179,6 +179,18 @@ def _mode(value: object, where: str) -> int:
     return mode
 
 
+def validate_team_ids(value: object, source: str) -> tuple[str, ...]:
+    if not isinstance(value, list) or not 1 <= len(value) <= 32:
+        raise ConfigError(f"{source} team ids must contain 1 to 32 entries")
+    team_ids = tuple(
+        matched_text(item, UUID_RE, f"team id {index}")
+        for index, item in enumerate(value)
+    )
+    if len(set(team_ids)) != len(team_ids):
+        raise ConfigError(f"{source} team ids must be unique")
+    return team_ids
+
+
 def load_watcher_config(path: Path) -> WatcherConfig:
     value = load_trusted_config(path)
     if not isinstance(value, dict):
@@ -214,15 +226,7 @@ def load_watcher_config(path: Path) -> WatcherConfig:
 
     prefix = validate_label_prefix(raw["label_prefix"])
     route_host = matched_text(raw["route_host"], ROUTE_HOST_RE, "route host")
-    team_ids_raw = raw["team_ids"]
-    if not isinstance(team_ids_raw, list) or not 1 <= len(team_ids_raw) <= 32:
-        raise ConfigError("watcher team ids must contain 1 to 32 entries")
-    team_ids = tuple(
-        matched_text(team_id, UUID_RE, f"team id {index}")
-        for index, team_id in enumerate(team_ids_raw)
-    )
-    if len(set(team_ids)) != len(team_ids):
-        raise ConfigError("watcher team ids must be unique")
+    team_ids = validate_team_ids(raw["team_ids"], "watcher")
     token_file = absolute_path(raw["token_file"], "credential file")
     authorization_scheme = raw["authorization_scheme"]
     if authorization_scheme not in {"api_key", "bearer"}:
