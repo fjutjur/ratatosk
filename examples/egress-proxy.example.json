@@ -1,0 +1,12 @@
+{
+  "schema_version": 2,
+  "socket_path": "/run/ratatosk-egress/proxy.sock",
+  "expected_client_user": "ratatosk",
+  "allowed_host": "api.linear.app",
+  "allowed_port": 443,
+  "connect_timeout_seconds": 15,
+  "idle_timeout_seconds": 30,
+  "max_header_bytes": 8192,
+  "max_client_hello_bytes": 32768,
+  "max_tunnel_bytes": 8388608
+}

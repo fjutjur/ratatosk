@@ -1,0 +1,183 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/fjutjur/ratatosk/blob/master/docs/install-manifest-v2.schema.json",
+  "title": "Ratatosk installation manifest v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "platform",
+    "credential_source_path",
+    "linear_endpoint",
+    "authorization_scheme",
+    "team_ids",
+    "label_prefix",
+    "route_host",
+    "snapshot_issue_limit",
+    "poll_interval_seconds",
+    "request_timeout_seconds",
+    "response_max_bytes",
+    "state_max_bytes",
+    "relay_max_bytes",
+    "receipt_max_bytes",
+    "reader_profiles"
+  ],
+  "properties": {
+    "schema_version": {"const": 2},
+    "platform": {"const": "systemd-linux"},
+    "credential_source_path": {"$ref": "#/$defs/absolutePath"},
+    "linear_endpoint": {"type": "string", "format": "uri", "maxLength": 2048},
+    "authorization_scheme": {"enum": ["api_key", "bearer"]},
+    "team_ids": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {"type": "string", "format": "uuid"}
+    },
+    "label_prefix": {"type": "string", "minLength": 1, "maxLength": 64},
+    "route_host": {"$ref": "#/$defs/host"},
+    "peer_endpoints": {
+      "type": "array",
+      "maxItems": 128,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,63}@[a-z0-9][a-z0-9._-]{0,63}$"
+      }
+    },
+    "display_time_zone": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_+-]{1,32}(?:/[A-Za-z0-9_+-]{1,32}){0,3}$"
+    },
+    "snapshot_issue_limit": {"type": "integer", "minimum": 1, "maximum": 250},
+    "poll_interval_seconds": {"type": "integer", "minimum": 60, "maximum": 300},
+    "heartbeat_max_age_seconds": {
+      "description": "Seconds after the last watcher heartbeat before readers and start scans call the watcher stale. At least twice poll_interval_seconds. Default: three times poll_interval_seconds.",
+      "type": "integer",
+      "minimum": 120,
+      "maximum": 86400
+    },
+    "request_timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 30},
+    "response_max_bytes": {"type": "integer", "minimum": 65536, "maximum": 4194304},
+    "state_max_bytes": {"type": "integer", "minimum": 4096, "maximum": 1048576},
+    "relay_max_bytes": {"type": "integer", "minimum": 1024, "maximum": 65536},
+    "receipt_max_bytes": {"type": "integer", "minimum": 256, "maximum": 4096},
+    "diagnostics": {
+      "oneOf": [
+        {"type": "null"},
+        {"$ref": "#/$defs/diagnostics"}
+      ]
+    },
+    "reader_profiles": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {"$ref": "#/$defs/profile"}
+    }
+  },
+  "$defs": {
+    "token": {
+      "type": "string",
+      "pattern": "^[a-z0-9](?:[a-z0-9_-]{0,30}[a-z0-9])?$"
+    },
+    "host": {
+      "type": "string",
+      "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+    },
+    "account": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
+    },
+    "absolutePath": {
+      "type": "string",
+      "pattern": "^/(?:[A-Za-z0-9_.@+-]+/)*[A-Za-z0-9_.@+-]+$"
+    },
+    "tmux": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["binary", "socket_name", "socket_directory", "timeout_seconds"],
+      "properties": {
+        "binary": {"$ref": "#/$defs/absolutePath"},
+        "socket_name": {"type": ["string", "null"], "maxLength": 64},
+        "socket_directory": {
+          "anyOf": [{"$ref": "#/$defs/absolutePath"}, {"type": "null"}]
+        },
+        "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 15}
+      }
+    },
+    "tmuxDelivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "session"],
+      "properties": {
+        "type": {"const": "tmux"},
+        "session": {"type": "string", "minLength": 1, "maxLength": 64}
+      }
+    },
+    "logDelivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "path", "expected_mode", "max_bytes"],
+      "properties": {
+        "type": {"const": "log"},
+        "path": {"$ref": "#/$defs/absolutePath"},
+        "expected_mode": {"type": "string", "pattern": "^0[0-7]{3}$"},
+        "max_bytes": {"type": "integer", "minimum": 4096, "maximum": 16777216}
+      }
+    },
+    "lane": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "issue_limit", "delivery"],
+      "properties": {
+        "id": {"$ref": "#/$defs/token"},
+        "issue_limit": {"type": "integer", "minimum": 1, "maximum": 50},
+        "ringable": {
+          "description": "Whether agents on this host may ring this lane with a runtime session message. Defaults to true.",
+          "type": "boolean"
+        },
+        "delivery": {
+          "oneOf": [
+            {"$ref": "#/$defs/tmuxDelivery"},
+            {"$ref": "#/$defs/logDelivery"}
+          ]
+        }
+      }
+    },
+    "diagnostics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "profile", "issue_limit", "delivery"],
+      "properties": {
+        "id": {"$ref": "#/$defs/token"},
+        "profile": {"$ref": "#/$defs/token"},
+        "issue_limit": {"type": "integer", "minimum": 1, "maximum": 50},
+        "delivery": {
+          "oneOf": [
+            {"$ref": "#/$defs/tmuxDelivery"},
+            {"$ref": "#/$defs/logDelivery"}
+          ]
+        }
+      }
+    },
+    "profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "user", "group", "home", "tmux", "lanes"],
+      "properties": {
+        "id": {"$ref": "#/$defs/token"},
+        "user": {"$ref": "#/$defs/account"},
+        "group": {"$ref": "#/$defs/account"},
+        "home": {"$ref": "#/$defs/absolutePath"},
+        "tmux": {"$ref": "#/$defs/tmux"},
+        "lanes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {"$ref": "#/$defs/lane"}
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "schema_version": 8,
+  "linear_endpoint": "https://api.linear.app/graphql",
+  "proxy_socket": "/run/ratatosk-egress/proxy.sock",
+  "team_ids": [
+    "00000000-0000-4000-8000-000000000000"
+  ],
+  "token_file": "/run/credentials/ratatosk.service/linear-readonly",
+  "authorization_scheme": "api_key",
+  "label_prefix": "awaiting:",
+  "route_host": "host-a",
+  "snapshot_issue_limit": 50,
+  "poll_interval_seconds": 120,
+  "request_timeout_seconds": 15,
+  "response_max_bytes": 1048576,
+  "state_path": "/var/lib/ratatosk/state.json",
+  "state_max_bytes": 262144,
+  "relay_max_bytes": 16384,
+  "lanes": [
+    {
+      "id": "reviews",
+      "relay_paths": [
+        "/run/ratatosk/relay/operator/reviews.json"
+      ],
+      "issue_limit": 50
+    }
+  ],
+  "diagnostics": {
+    "id": "operator-diagnostics",
+    "relay_path": "/run/ratatosk/relay/operator/operator-diagnostics.json",
+    "issue_limit": 50
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "schema_version": 2,
+  "relay_max_bytes": 16384,
+  "receipt_max_bytes": 1024,
+  "heartbeat_max_age_seconds": 360,
+  "tmux": null,
+  "lanes": {
+    "reviews": {
+      "relay_path": "/run/ratatosk/relay/operator/reviews.json",
+      "expected_owner": "ratatosk",
+      "expected_group": "ratatosk",
+      "expected_mode": "0640",
+      "receipt_path": "/home/operator/.local/state/ratatosk/reviews.json",
+      "delivery": {
+        "type": "log",
+        "path": "/home/operator/.local/state/ratatosk/reviews.log",
+        "expected_owner": "operator",
+        "expected_group": "operator",
+        "expected_mode": "0600",
+        "max_bytes": 1048576
+      }
+    }
+  }
+}

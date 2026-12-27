@@ -1,0 +1,29 @@
+[Unit]
+Description=Ratatosk watcher egress firewall
+Documentation=file:/usr/local/share/doc/ratatosk/PATTERN.md
+Before=ratatosk.service
+ConditionPathExists=/etc/ratatosk/ratatosk-egress.nft
+
+[Service]
+Type=oneshot
+ExecStartPre=-/usr/sbin/nft delete table inet ratatosk_egress
+ExecStart=/usr/sbin/nft --file /etc/ratatosk/ratatosk-egress.nft
+ExecStop=-/usr/sbin/nft delete table inet ratatosk_egress
+RemainAfterExit=yes
+# NoNewPrivileges is intentionally absent: on SELinux Enforcing hosts it blocks
+# the nft domain transition into iptables_t (203/EXEC). CAP_NET_ADMIN bounding
+# and the remaining sandbox directives stay in force.
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

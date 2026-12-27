@@ -1,0 +1,31 @@
+[Unit]
+Description=Ratatosk trusted reader profile %i
+Documentation=file:/usr/local/share/doc/ratatosk/PATTERN.md
+
+[Service]
+Type=oneshot
+User=65534
+Group=65534
+WorkingDirectory=/usr/local/lib/ratatosk
+ExecStart=/usr/bin/python3 -m ratatosk.reader --config /etc/ratatosk/readers/%i.json --all
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+ProcSubset=pid
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+ReadOnlyPaths=/run/ratatosk/relay/%i /etc/ratatosk/readers/%i.json

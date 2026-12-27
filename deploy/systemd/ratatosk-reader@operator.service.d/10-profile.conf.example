@@ -1,0 +1,5 @@
+[Service]
+User=operator
+Group=operator
+ReadWritePaths=
+ReadWritePaths=/home/operator/.local/state/ratatosk

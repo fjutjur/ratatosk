@@ -1,0 +1,47 @@
+{
+  "schema_version": 2,
+  "relay_max_bytes": 16384,
+  "receipt_max_bytes": 1024,
+  "heartbeat_max_age_seconds": 360,
+  "tmux": {
+    "binary": "/usr/bin/tmux",
+    "socket_name": null,
+    "socket_directory": null,
+    "timeout_seconds": 5
+  },
+  "lanes": {
+    "reviews": {
+      "relay_path": "/run/ratatosk/relay/operator/reviews.json",
+      "expected_owner": "ratatosk",
+      "expected_group": "ratatosk",
+      "expected_mode": "0640",
+      "receipt_path": "/home/operator/.local/state/ratatosk/reviews.json",
+      "delivery": {
+        "type": "tmux",
+        "session": "reviews"
+      }
+    },
+    "approvals": {
+      "relay_path": "/run/ratatosk/relay/operator/approvals.json",
+      "expected_owner": "ratatosk",
+      "expected_group": "ratatosk",
+      "expected_mode": "0640",
+      "receipt_path": "/home/operator/.local/state/ratatosk/approvals.json",
+      "delivery": {
+        "type": "tmux",
+        "session": "release"
+      }
+    },
+    "operator-diagnostics": {
+      "relay_path": "/run/ratatosk/relay/operator/operator-diagnostics.json",
+      "expected_owner": "ratatosk",
+      "expected_group": "ratatosk",
+      "expected_mode": "0640",
+      "receipt_path": "/home/operator/.local/state/ratatosk/operator-diagnostics.json",
+      "delivery": {
+        "type": "tmux",
+        "session": "ratatosk-ops"
+      }
+    }
+  }
+}

@@ -1,0 +1,19 @@
+#!/usr/bin/python3
+"""Repository and installed entry point for Ratatosk host installation."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+
+script_root = Path(__file__).resolve().parent
+installed = Path("/usr/local/lib/ratatosk")
+if not (script_root / "ratatosk").is_dir() and installed.is_dir():
+    sys.path.insert(0, str(installed))
+
+from ratatosk.installer import main  # noqa: E402
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

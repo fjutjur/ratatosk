@@ -1,0 +1,50 @@
+[Unit]
+Description=Ratatosk Linear-only egress proxy
+Documentation=file:/usr/local/share/doc/ratatosk/PATTERN.md
+Requires=ratatosk-egress-proxy.socket
+After=network-online.target ratatosk-egress-proxy.socket
+Wants=network-online.target
+Before=ratatosk.service
+
+[Service]
+Type=simple
+User=ratatosk-egress
+Group=ratatosk-egress
+WorkingDirectory=/usr/local/lib/ratatosk
+ExecStart=/usr/bin/python3 -m ratatosk.egress_proxy --config /etc/ratatosk/egress-proxy.json
+Environment=PYTHONDONTWRITEBYTECODE=1
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=15s
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+ProcSubset=pid
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SocketBindDeny=any
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+TemporaryFileSystem=/tmp:ro /var/tmp:ro
+ReadOnlyPaths=/etc/ratatosk/egress-proxy.json
+InaccessiblePaths=/opt /root
+
+[Install]
+WantedBy=multi-user.target

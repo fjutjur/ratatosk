@@ -1,0 +1,11 @@
+[Unit]
+Description=Reconcile Ratatosk delivery profile %i
+Documentation=file:/usr/local/share/doc/ratatosk/PATTERN.md
+
+[Timer]
+OnUnitActiveSec=60s
+AccuracySec=5s
+Unit=ratatosk-reader@%i.service
+
+[Install]
+WantedBy=timers.target

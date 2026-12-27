@@ -1,0 +1,3 @@
+# Worked operator profile. Generate one file per consuming Unix account.
+d /run/ratatosk/relay/operator 0730 root ratatosk -
+a+ /run/ratatosk/relay/operator - - - - u:operator:r-x,d:u:operator:r--,d:m::r--

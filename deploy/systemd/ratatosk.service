@@ -1,0 +1,56 @@
+[Unit]
+Description=Ratatosk Linear baton watcher
+Documentation=file:/usr/local/share/doc/ratatosk/PATTERN.md
+BindsTo=ratatosk-egress-firewall.service
+Requires=ratatosk-egress-proxy.socket
+After=network-online.target ratatosk-egress-firewall.service ratatosk-egress-proxy.socket
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ratatosk
+Group=ratatosk
+WorkingDirectory=/usr/local/lib/ratatosk
+ExecStart=/usr/bin/python3 -m ratatosk.watcher --config /etc/ratatosk/watcher.json
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=NO_PROXY=
+Environment=no_proxy=
+Environment=HTTPS_PROXY=
+Environment=https_proxy=
+Restart=on-failure
+RestartSec=30s
+TimeoutStopSec=15s
+UMask=0027
+StateDirectory=ratatosk
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+ProcSubset=pid
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+SocketBindDeny=any
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+TemporaryFileSystem=/tmp:ro /var/tmp:ro
+ReadWritePaths=/var/lib/ratatosk /run/ratatosk/relay
+InaccessiblePaths=/opt /root
+
+[Install]
+WantedBy=multi-user.target

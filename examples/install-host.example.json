@@ -1,0 +1,57 @@
+{
+  "schema_version": 2,
+  "platform": "systemd-linux",
+  "credential_source_path": "/etc/ratatosk/credentials/linear-readonly",
+  "linear_endpoint": "https://api.linear.app/graphql",
+  "authorization_scheme": "api_key",
+  "team_ids": [
+    "00000000-0000-4000-8000-000000000000"
+  ],
+  "label_prefix": "awaiting:",
+  "route_host": "host-a",
+  "peer_endpoints": [
+    "reviews@host-b"
+  ],
+  "display_time_zone": "UTC",
+  "snapshot_issue_limit": 50,
+  "poll_interval_seconds": 120,
+  "heartbeat_max_age_seconds": 360,
+  "request_timeout_seconds": 15,
+  "response_max_bytes": 1048576,
+  "state_max_bytes": 262144,
+  "relay_max_bytes": 16384,
+  "receipt_max_bytes": 1024,
+  "diagnostics": {
+    "id": "operator-diagnostics",
+    "profile": "operator",
+    "issue_limit": 50,
+    "delivery": {
+      "type": "tmux",
+      "session": "ratatosk-ops"
+    }
+  },
+  "reader_profiles": [
+    {
+      "id": "operator",
+      "user": "operator",
+      "group": "operator",
+      "home": "/home/operator",
+      "tmux": {
+        "binary": "/usr/bin/tmux",
+        "socket_name": null,
+        "socket_directory": null,
+        "timeout_seconds": 5
+      },
+      "lanes": [
+        {
+          "id": "reviews",
+          "issue_limit": 50,
+          "delivery": {
+            "type": "tmux",
+            "session": "reviews"
+          }
+        }
+      ]
+    }
+  ]
+}

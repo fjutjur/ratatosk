@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch Ratatosk relays for reader profile %i
+Documentation=file:/usr/local/share/doc/ratatosk/PATTERN.md
+
+[Path]
+PathChanged=/run/ratatosk/relay/%i
+Unit=ratatosk-reader@%i.service
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,8 @@
+# The watcher UID has no IP egress; Linear is reached through an authenticated
+# Unix-socket proxy running under a credential-free identity.
+table inet ratatosk_egress {
+    chain output {
+        type filter hook output priority filter; policy accept;
+        meta skuid "ratatosk" reject with icmpx type admin-prohibited
+    }
+}

@@ -1,0 +1,18 @@
+[Unit]
+Description=Ratatosk authenticated egress proxy socket
+Documentation=file:/usr/local/share/doc/ratatosk/PATTERN.md
+Before=ratatosk-egress-proxy.service ratatosk.service
+
+[Socket]
+ListenStream=/run/ratatosk-egress/proxy.sock
+SocketUser=ratatosk-egress
+SocketGroup=ratatosk
+SocketMode=0660
+DirectoryMode=0750
+Backlog=16
+Accept=no
+RemoveOnStop=yes
+Service=ratatosk-egress-proxy.service
+
+[Install]
+WantedBy=sockets.target

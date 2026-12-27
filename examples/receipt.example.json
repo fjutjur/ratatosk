@@ -1,0 +1,11 @@
+{
+  "schema_version": 2,
+  "mode": "routed",
+  "routes": [
+    {
+      "to": "reviews @ host-a",
+      "issue": "REV-422",
+      "needs": "review the identity"
+    }
+  ]
+}
