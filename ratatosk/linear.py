@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .common import DataError, strict_json_bytes
+from .common import REGULAR_READ_FLAGS, DataError, strict_json_bytes
 from .config import DiagnosticsConfig, LANE_RE, ROUTE_HOST_RE, LaneConfig
 
 
@@ -247,7 +247,7 @@ def _credential_metadata_is_safe(fd: int, *, systemd_credential: bool) -> bool:
 
 
 def read_token(path: Path) -> str:
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags = REGULAR_READ_FLAGS
     credentials_directory = _systemd_credentials_directory(path)
     try:
         if credentials_directory is None:

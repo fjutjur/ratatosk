@@ -184,7 +184,7 @@ def load_watcher_config(path: Path) -> WatcherConfig:
     if not isinstance(value, dict):
         raise ConfigError("watcher config must be an object")
     version = value.get("schema_version")
-    if version != WATCHER_SCHEMA_VERSION or isinstance(version, bool):
+    if not is_plain_int(version) or version != WATCHER_SCHEMA_VERSION:
         raise ConfigError("watcher config schema version is unsupported")
     raw = config_object(
         value,
@@ -406,10 +406,7 @@ def load_reader_config(path: Path) -> ReaderConfig:
         # Optional: without it the reader and the start scan ignore the watcher heartbeat.
         expected.add("heartbeat_max_age_seconds")
     raw = config_object(value, expected, "reader config")
-    if (
-        raw["schema_version"] != READER_SCHEMA_VERSION
-        or isinstance(raw["schema_version"], bool)
-    ):
+    if not is_plain_int(raw["schema_version"]) or raw["schema_version"] != READER_SCHEMA_VERSION:
         raise ConfigError("reader config schema version is unsupported")
     lanes_raw = raw["lanes"]
     if not isinstance(lanes_raw, dict) or not 1 <= len(lanes_raw) <= 32:

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .common import ConfigError, DataError, load_trusted_config
+from .common import ConfigError, DataError, is_plain_int, load_trusted_config
 from .config import ACCOUNT_RE, absolute_path, bounded_integer, config_object
 
 
@@ -64,7 +64,7 @@ def load_proxy_config(path: Path) -> ProxyConfig:
         },
         "egress proxy config",
     )
-    if raw["schema_version"] != PROXY_SCHEMA_VERSION or isinstance(raw["schema_version"], bool):
+    if not is_plain_int(raw["schema_version"]) or raw["schema_version"] != PROXY_SCHEMA_VERSION:
         raise ConfigError("egress proxy schema version is unsupported")
     expected_user = raw["expected_client_user"]
     if not isinstance(expected_user, str) or ACCOUNT_RE.fullmatch(expected_user) is None:
@@ -143,8 +143,11 @@ def parse_connect_request(request: bytes, config: ProxyConfig) -> bytes:
         target_port = int(target[1], 10)
     except ValueError as exc:
         raise ProxyError("proxy CONNECT port is invalid") from exc
+    if target[1] != str(target_port):
+        raise ProxyError("proxy CONNECT port is not canonical")
     if target[0].lower() != config.allowed_host or target_port != config.allowed_port:
         raise PermissionError("proxy CONNECT target is not allowlisted")
+    host_seen = False
     for line in lines[1:]:
         if ":" not in line:
             raise ProxyError("proxy request header is malformed")
@@ -156,8 +159,18 @@ def parse_connect_request(request: bytes, config: ProxyConfig) -> bytes:
             for character in value
         ):
             raise ProxyError("proxy request header value is invalid")
-        if name.lower() == "proxy-authorization":
+        name = name.lower()
+        if name == "proxy-authorization":
             raise ProxyError("proxy credentials are not accepted")
+        if name in {"content-length", "transfer-encoding"}:
+            raise ProxyError("proxy CONNECT does not accept body framing")
+        if name == "host":
+            if host_seen:
+                raise ProxyError("duplicate Host header")
+            host_seen = True
+            host = value.strip(" \t").lower()
+            if host not in {config.allowed_host, f"{config.allowed_host}:{config.allowed_port}"}:
+                raise ProxyError("Host header does not match CONNECT target")
     return remainder
 
 

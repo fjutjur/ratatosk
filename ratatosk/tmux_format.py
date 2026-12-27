@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .common import DataError
+from .common import DataError, is_plain_int
 from .relay import TMUX_LAYOUT_MAX_IDS
 
 
@@ -49,6 +49,8 @@ class Style:
     bold: bool = False
 
     def validate(self) -> None:
+        if not isinstance(self.bold, bool):
+            raise DataError("bold must be a boolean")
         for value in (self.frame, self.label, self.ids, self.background):
             if value is not None and COLOUR_RE.fullmatch(value) is None:
                 raise DataError(f"colour {value!r} must be #RRGGBB, colourN, or a tmux colour name")
@@ -130,9 +132,9 @@ def build_options(
 ) -> list[tuple[str, str]]:
     """Return ordered (option, value) pairs. ``anchor=None`` gives the centred layout."""
     style.validate()
-    if anchor is not None and not 1 <= anchor <= MAX_COLUMN:
+    if anchor is not None and (not is_plain_int(anchor) or not 1 <= anchor <= MAX_COLUMN):
         raise DataError(f"anchor column must be 1-{MAX_COLUMN}")
-    if not 0 <= min_width <= MAX_COLUMN:
+    if not is_plain_int(min_width) or not 0 <= min_width <= MAX_COLUMN:
         raise DataError(f"minimum width must be 0-{MAX_COLUMN}")
     colours = _colours(style)
     options: list[tuple[str, str]] = []

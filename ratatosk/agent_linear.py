@@ -341,6 +341,7 @@ class AgentLinear:
         """Follow cursors to completion; overflow or a malformed page fails closed."""
         nodes: list[dict[str, Any]] = []
         seen: set[str] = set()
+        seen_cursors: set[str] = set()
         after: str | None = None
         while True:
             data = self.call(query, {**variables, "after": after})
@@ -359,8 +360,9 @@ class AgentLinear:
             if not _flag(page.get("hasNextPage"), "issues pagination"):
                 return nodes
             cursor = page.get("endCursor")
-            if not isinstance(cursor, str) or not cursor or cursor == after:
+            if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
                 raise LinearAgentError("scan cursor did not advance")
+            seen_cursors.add(cursor)
             after = cursor
 
 

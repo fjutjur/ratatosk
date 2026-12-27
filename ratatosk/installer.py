@@ -8,7 +8,6 @@ import hashlib
 import os
 import pwd
 import re
-import shutil
 import stat
 import sys
 import tempfile
@@ -287,13 +286,15 @@ def _heartbeat_max_age(raw: dict[str, object], poll_interval_seconds: int) -> in
 
 def load_install_manifest(path: Path) -> InstallManifest:
     value = load_trusted_config(path, max_bytes=MAX_MANIFEST_BYTES)
+    from .common import is_plain_int
+
     version = value.get("schema_version") if isinstance(value, dict) else None
-    if version == 1 and not isinstance(version, bool):
+    if is_plain_int(version) and version == 1:
         raise ConfigError(
             "install manifest schema 1 is retired; upgrade the host to "
             f"Ratatosk {MIGRATION_RELEASE} and manifest schema 2 first"
         )
-    if version != MANIFEST_SCHEMA_VERSION or isinstance(version, bool):
+    if not is_plain_int(version) or version != MANIFEST_SCHEMA_VERSION:
         raise ConfigError("install manifest schema version is unsupported")
     if "accept_legacy_labels" in value:
         if value["accept_legacy_labels"] is False:
@@ -1250,17 +1251,36 @@ def apply_plan(config_path: Path, root: Path, rollback_dir: Path) -> dict[str, o
     rollback.mkdir(mode=0o700, parents=True)
 
     def back_up(path: Path) -> dict[str, object]:
+        from .common import REGULAR_READ_FLAGS
+
         source = _target_path(target_root, path)
-        metadata = source.stat(follow_symlinks=False)
+        try:
+            fd = os.open(source, REGULAR_READ_FLAGS)
+            try:
+                metadata = os.fstat(fd)
+                if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                    raise ConfigError("backup source is not a single-link regular file")
+                if metadata.st_size > MAX_EXISTING_ARTIFACT_BYTES:
+                    raise ConfigError("backup source exceeds the backup size cap")
+                with os.fdopen(fd, "rb", closefd=False) as handle:
+                    content = handle.read(metadata.st_size + 1)
+                if len(content) != metadata.st_size:
+                    raise ConfigError("backup source changed size while being read")
+            finally:
+                os.close(fd)
+        except OSError as exc:
+            raise ConfigError("backup source could not be read") from exc
         destination = rollback / path.relative_to(SYSTEM_ROOT)
         destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        shutil.copy2(source, destination, follow_symlinks=False)
+        fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
         return {
             "path": str(path),
             "uid": metadata.st_uid,
             "gid": metadata.st_gid,
             "mode": f"0{stat.S_IMODE(metadata.st_mode):o}",
-            "sha256": hashlib.sha256(destination.read_bytes()).hexdigest(),
+            "sha256": hashlib.sha256(content).hexdigest(),
             "size": metadata.st_size,
         }
 

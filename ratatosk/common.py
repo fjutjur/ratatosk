@@ -13,6 +13,11 @@ from typing import Any
 # Linear returns at most 250 nodes per page; the snapshot is one page by design.
 SNAPSHOT_ISSUE_MAX = 250
 
+# Open before inspecting the descriptor, even when the path names a FIFO.
+REGULAR_READ_FLAGS = (
+    os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+)
+
 
 class RatatoskError(Exception):
     """Base class for expected, safely reportable failures."""
@@ -35,14 +40,18 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def _reject_constant(_value: str) -> None:
+    raise DataError("invalid JSON")
+
+
 def strict_json_bytes(raw: bytes, *, max_bytes: int) -> Any:
-    """Decode bounded UTF-8 JSON while rejecting duplicate object keys."""
+    """Decode bounded UTF-8 JSON, rejecting duplicate keys and non-JSON constants."""
     if not raw or len(raw) > max_bytes:
         raise DataError("JSON size outside allowed bounds")
     try:
         text = raw.decode("utf-8", errors="strict")
-        return json.loads(text, object_pairs_hook=_unique_object)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return json.loads(text, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise DataError("invalid JSON") from exc
 
 
@@ -120,9 +129,8 @@ def secure_read(
     expected_mode: int,
 ) -> bytes:
     """Open without following symlinks, validate metadata, then read through the fd."""
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(path, flags)
+        fd = os.open(path, REGULAR_READ_FLAGS)
     except OSError as exc:
         raise DataError("trusted file could not be opened") from exc
     try:
@@ -150,9 +158,8 @@ def secure_read(
 
 def load_trusted_config(path: Path, *, max_bytes: int = 65536) -> Any:
     """Read a root- or caller-owned config that no other account may modify."""
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(path, flags)
+        fd = os.open(path, REGULAR_READ_FLAGS)
     except OSError as exc:
         raise ConfigError("configuration could not be opened") from exc
     try:

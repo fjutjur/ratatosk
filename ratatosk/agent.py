@@ -31,7 +31,10 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from .agent_linear import INBOUND_QUERY, TRACKED_QUERY, AgentLinear, LinearAgentError, safe_text
-from .common import ConfigError, DataError, RatatoskError, canonical_json_bytes, secure_read, strict_json_bytes
+from .common import (
+    REGULAR_READ_FLAGS, ConfigError, DataError, RatatoskError, canonical_json_bytes, is_plain_int,
+    secure_read, strict_json_bytes,
+)
 from .config import ReaderConfig, ReaderLaneConfig, load_reader_config
 from .heartbeat import Liveness, check_heartbeat
 from .protocol import (
@@ -169,10 +172,21 @@ class Identity:
         return host == self.host and f"{team}@{host}" not in self.unringable_endpoints
 
 
+def _read_regular(path: Path, max_bytes: int, *, single_link: bool = True) -> tuple[bytes, os.stat_result]:
+    fd = os.open(path, REGULAR_READ_FLAGS)
+    try:
+        metadata = os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode) or (single_link and metadata.st_nlink != 1):
+            raise OSError("unexpected file type or link count")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            return handle.read(max_bytes + 1), metadata
+    finally:
+        os.close(fd)
+
+
 def _read_json(path: Path, max_bytes: int, where: str) -> dict[str, Any]:
     try:
-        with path.open("rb") as handle:
-            raw = handle.read(max_bytes + 1)
+        raw, _ = _read_regular(path, max_bytes)
     except OSError as exc:
         raise Refused(f"{where} is unreadable: {path}") from exc
     try:
@@ -217,7 +231,8 @@ def load_identity(cwd: Path, host_file: Path = HOST_FILE) -> Identity:
     registry = host_raw.get("endpoints")
     if (
         set(host_raw) - {HOST_ZONE_KEY, HOST_UNRINGABLE_KEY} != {"schema_version", "host", "label_prefix", "endpoints"}
-        or host_raw.get("schema_version") != 1
+        or not is_plain_int(host_raw["schema_version"])
+        or host_raw["schema_version"] != 1
         or not isinstance(host, str)
         or not isinstance(prefix, str)
         or not isinstance(registry, list)
@@ -245,7 +260,11 @@ def load_identity(cwd: Path, host_file: Path = HOST_FILE) -> Identity:
     if root is None:
         raise Refused(f"no {IDENTITY_NAME} found from {cwd}")
     raw = _read_json(root / IDENTITY_NAME, IDENTITY_MAX_BYTES, IDENTITY_NAME)
-    if set(raw) - {"schema_version", "endpoints", "linear_teams"} or raw.get("schema_version") != 1:
+    if (
+        set(raw) - {"schema_version", "endpoints", "linear_teams"}
+        or not is_plain_int(raw.get("schema_version"))
+        or raw["schema_version"] != 1
+    ):
         raise Refused(f"{IDENTITY_NAME} has an invalid schema")
     endpoints = raw.get("endpoints")
     if not isinstance(endpoints, dict) or host not in endpoints:
@@ -280,20 +299,22 @@ def read_body(source: str, stdin: Any = None) -> str:
     if source == "-":
         raw = (stdin or sys.stdin.buffer).read(BODY_MAX_BYTES + 1)
     else:
-        with Path(source).open("rb") as handle:
-            raw = handle.read(BODY_MAX_BYTES + 1)
+        try:
+            raw, _ = _read_regular(Path(source), BODY_MAX_BYTES, single_link=False)
+        except OSError as exc:
+            raise Refused("comment body must be a readable regular file") from exc
     if not raw or len(raw) > BODY_MAX_BYTES:
         raise Refused("comment body size outside allowed bounds")
     try:
-        body = raw.decode("utf-8", errors="strict").replace("\r\n", "\n").strip()
+        body = raw.decode("utf-8", errors="strict").replace("\r\n", "\n")
     except UnicodeDecodeError as exc:
         raise Refused("comment body is not UTF-8") from exc
     if any(
-        (unicodedata.category(ch) == "Cc" and ch not in "\n\t") or ch in BIDI_CONTROLS
+        (unicodedata.category(ch) in {"Cc", "Zl", "Zp"} and ch not in "\n\t") or ch in BIDI_CONTROLS
         for ch in body
     ):
-        raise Refused("comment body contains control or bidirectional formatting characters")
-    return body
+        raise Refused("comment body contains a control character, line separator or bidirectional formatting")
+    return body.strip()
 
 
 def _needs_values(body: str) -> list[str]:
@@ -379,31 +400,53 @@ def ledger_path(state_dir: Path, root: Path) -> Path:
 @contextmanager
 def _flock(path: Path) -> Iterator[None]:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(path, flags | getattr(os, "O_NONBLOCK", 0), 0o600)
     try:
+        metadata = os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            raise OSError("lock file is not a single-link regular file")
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
     finally:
         os.close(fd)
 
 
+ISO_STAMP_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:[0-5]\d)", re.ASCII)
+
+
+def _validate_ledger_timestamp(stamp: object) -> None:
+    if not isinstance(stamp, str) or not ISO_STAMP_RE.fullmatch(stamp):
+        raise DataError("invalid ledger timestamp")
+    try:
+        datetime.fromisoformat(stamp)
+    except ValueError:
+        raise DataError("invalid ledger timestamp") from None
+
+
 def _load_ledger(path: Path) -> dict[str, Any]:
     try:
-        with path.open("rb") as handle:
-            raw = handle.read(LEDGER_MAX_BYTES + 1)
+        raw, _ = _read_regular(path, LEDGER_MAX_BYTES)
     except FileNotFoundError:
         return {"schema_version": LEDGER_SCHEMA_VERSION, "ops": {}, "stops": {}}
+    except OSError as exc:
+        raise Incomplete(f"turn ledger {path} is unreadable") from exc
     try:
         value = strict_json_bytes(raw, max_bytes=LEDGER_MAX_BYTES)
         if (
             not isinstance(value, dict)
             or set(value) != {"schema_version", "ops", "stops"}
+            or not is_plain_int(value["schema_version"])
             or value["schema_version"] != LEDGER_SCHEMA_VERSION
             or not isinstance(value["ops"], dict)
             or not isinstance(value["stops"], dict)
             or not all(isinstance(op, dict) and isinstance(op.get("kind"), str) for op in value["ops"].values())
         ):
             raise DataError("unexpected shape")
+        for op in value["ops"].values():
+            _validate_ledger_timestamp(op.get("created"))
+        for stamp in value["stops"].values():
+            _validate_ledger_timestamp(stamp)
     except DataError as exc:
         raise Incomplete(f"turn ledger {path} is corrupt ({exc}); move it aside and rerun") from None
     return value
@@ -493,15 +536,27 @@ def incomplete_ops(ledger: dict[str, Any], session: str) -> list[dict[str, Any]]
     ]
 
 
+def _ledger_cutoff(now: datetime) -> datetime:
+    # Compare instants at the same millisecond precision used for ledger writes.
+    return datetime.fromisoformat(_iso(now - LEDGER_RETENTION))
+
+
+def _filter_expired_ops(ledger: dict[str, Any], now: datetime) -> None:
+    cutoff = _ledger_cutoff(now)
+    ledger["ops"] = {
+        key: op for key, op in ledger["ops"].items() if datetime.fromisoformat(op["created"]) >= cutoff
+    }
+
+
 def _expire(ledger: dict[str, Any], state_dir: Path, root: Path, now: datetime) -> None:
-    cutoff = _iso(now - LEDGER_RETENTION)
+    cutoff = _ledger_cutoff(now)
     for op_id, op in list(ledger["ops"].items()):
-        if str(op.get("created", "")) < cutoff:
+        if datetime.fromisoformat(op["created"]) < cutoff:
             if op.get("kind") == "route" and op.get("state") != "done":
                 _log_miss(state_dir, root, f"expired-{op.get('state')}", [op.get("issue", "?")])
             del ledger["ops"][op_id]
     for session, stamp in list(ledger["stops"].items()):
-        if str(stamp) < cutoff:
+        if datetime.fromisoformat(stamp) < cutoff:
             del ledger["stops"][session]
 
 
@@ -766,56 +821,93 @@ def clear(
     target = identity.owner_label if owner else identity.label
     op_id = _op_id("clear-owner" if owner else "clear", session, issue, [target], body)
 
-    def begin(ledger: dict[str, Any]) -> dict[str, Any]:
-        _expire(ledger, state_dir, identity.root, _now())
-        if op_id in ledger["ops"]:
-            return {**ledger["ops"][op_id], "resumed": True}
-        op = ledger["ops"][op_id] = {
-            "kind": "clear", "session": session, "created": _iso(_now()), "issue": issue,
-            "state": "intent", "comment": None, "summary": None,
-        }
-        return dict(op)
+    def begin(ledger: dict[str, Any]) -> tuple[dict[str, Any], str, set[str]]:
+        now = _now()
+        _expire(ledger, state_dir, identity.root, now)
+        op = ledger["ops"].get(op_id)
+        if op is None:
+            # A refused clear can be retried after routing. Keep its original start.
+            op = ledger["ops"][op_id] = {
+                "kind": "clear", "session": session, "created": _iso(now), "issue": issue,
+                "state": "intent", "comment": None, "summary": None,
+            }
+        else:
+            op = {**op, "resumed": True}
+        since = _clear_since(ledger, session, issue, op["created"])
+        return op, since, _own_comments(ledger, issue)
 
     path = ledger_path(state_dir, identity.root)
     with _flock(path.with_suffix(".op.lock")):
-        op = ledger_update(state_dir, identity.root, begin)
+        op, since, own = ledger_update(state_dir, identity.root, begin)
         if op["state"] == "done":
             return _clear_result(issue, op, reused=True)
         record = linear.issue(issue)
         names = {node["name"] for node in record["labels"]["nodes"]}
-        if identity.label not in names:
-            if op["state"] == "posted" and target not in names:
-                # The removal landed but its response was lost; finish the record.
-                summary = _clear_summary(identity, issue, record, owner)
-                ledger_update(state_dir, identity.root, lambda l: l["ops"][op_id].update(state="done", summary=summary))
-                return _clear_result(issue, {**op, "summary": summary}, reused=True)
-            raise Refused(f"{identity.display} does not hold {issue}")
-        if owner and identity.owner_label not in names:
-            raise Refused(f"{issue} carries no {identity.owner_label}")
-        _check_baton(identity, record, names - {target}, issue)
-        try:
-            if not owner:
-                _refuse_newer_asks(identity, linear, record, op["created"], _own_comments(state_dir, identity, issue, op.get("comment")))
-            comment, _ = _post_comment(linear, record, body, op)
-        except LinearAgentError as exc:
-            raise Incomplete(f"result comment on {issue} is unverified: {exc}. Rerun the same command.") from None
-        ledger_update(state_dir, identity.root, lambda l: l["ops"][op_id].update(state="posted", comment=comment["id"]))
-        label_id = next(n["id"] for n in record["labels"]["nodes"] if n["name"] == target)
-        try:
-            linear.remove_label(record["id"], label_id)
-            after = _verify_labels(linear, issue, set(), {target}, sleep)
-            remaining = {node["name"] for node in after["labels"]["nodes"]}
-            _check_baton(identity, after, remaining, issue)
-            if not owner:
-                _refuse_newer_asks(identity, linear, record, op["created"], _own_comments(state_dir, identity, issue, comment["id"]))
-        except Refused as exc:
-            _restore(linear, record, label_id, target, issue, sleep)
-            raise Incomplete(f"{exc}; Ratatosk restored {target} on {issue}") from None
-        except (LinearAgentError, Incomplete) as exc:
-            raise Incomplete(f"result comment {comment['id']} is on {issue}, but the clear is unverified: {exc}") from None
-        summary = _clear_summary(identity, issue, after, owner)
+        label_id = None
+        if op["state"] == "posted" and target not in names:
+            # A lost reply can leave the mutation applied and the ledger at posted.
+            comment_reused = True
+            if owner and identity.label not in names:
+                raise Incomplete(f"cannot confirm owner clear on {issue}: caller no longer holds it")
+        else:
+            if identity.label not in names:
+                raise Refused(f"{identity.display} does not hold {issue}")
+            if owner and identity.owner_label not in names:
+                raise Refused(f"{issue} carries no {identity.owner_label}")
+            _check_baton(identity, record, names - {target}, issue)
+            try:
+                if not owner:
+                    _refuse_newer_asks(identity, linear, record, since, own)
+                comment, comment_reused = _post_comment(linear, record, body, op)
+            except LinearAgentError as exc:
+                raise Incomplete(f"result comment on {issue} is unverified: {exc}. Rerun the same command.") from None
+            own.add(comment["id"])
+            op.update(state="posted", comment=comment["id"])
+            ledger_update(state_dir, identity.root, lambda l: l["ops"][op_id].update(
+                state="posted", comment=comment["id"]))
+            label_id = next(n["id"] for n in record["labels"]["nodes"] if n["name"] == target)
+            try:
+                linear.remove_label(record["id"], label_id)
+                record = _verify_labels(linear, issue, set(), {target}, sleep)
+            except (LinearAgentError, Incomplete) as exc:
+                raise Incomplete(
+                    f"result comment {comment['id']} is on {issue}, but the clear is unverified: {exc}"
+                ) from None
+
+        _confirm_clear(identity, linear, record, issue, target, owner, since, own, sleep, label_id)
+        summary = _clear_summary(identity, issue, record, owner)
         ledger_update(state_dir, identity.root, lambda l: l["ops"][op_id].update(state="done", summary=summary))
-    return _clear_result(issue, {**op, "comment": comment["id"], "summary": summary}, reused=False)
+    return _clear_result(issue, {**op, "summary": summary}, reused=comment_reused)
+
+
+def _clear_since(ledger: dict[str, Any], session: str, issue: str, created: str) -> str:
+    starts = [created]
+    starts.extend(route["created"] for route in _session_ops(ledger, session, "verified").values()
+                  if route.get("issue") == issue)
+    return min(starts, key=datetime.fromisoformat)
+
+
+def _confirm_clear(
+    identity: Identity, linear: AgentLinear, record: dict[str, Any], issue: str,
+    target: str, owner: bool, since: str, own: set[str],
+    sleep: Callable[[float], None], label_id: str | None,
+) -> None:
+    remaining = {node["name"] for node in record["labels"]["nodes"]}
+    try:
+        _check_baton(identity, record, remaining, issue)
+        if not owner:
+            _refuse_newer_asks(identity, linear, record, since, own)
+    except Refused as exc:
+        # A resumed operation has no saved label UUID. Resolve only on conflict.
+        if label_id is None:
+            try:
+                label_id = linear.resolve_label(target, record)
+            except LinearAgentError as error:
+                raise Incomplete(f"cannot resolve {target} to restore it on {issue}: {error}") from None
+        _restore(linear, record, label_id, target, issue, sleep)
+        raise Incomplete(f"{exc}; Ratatosk restored {target} on {issue}") from None
+    except LinearAgentError as exc:
+        raise Incomplete(f"clear on {issue} is unverified: {exc}") from None
 
 
 def _check_baton(identity: Identity, record: dict[str, Any], remaining: set[str], issue: str) -> None:
@@ -835,31 +927,25 @@ def _check_baton(identity: Identity, record: dict[str, Any], remaining: set[str]
         )
 
 
-def _own_comments(state_dir: Path, identity: Identity, issue: str, clear_comment: str | None) -> set[str]:
-    """Comment ids this identity posted on ``issue``: the clear's own result and every route's ask.
-
-    A route-first-then-clear flow posts our route after the clear op began. That outbound ask
-    names us as its sender, so it must not count as a newer ask to us.
-    """
-    ledger = ledger_read(state_dir, identity.root)
-    own = {
+def _own_comments(ledger: dict[str, Any], issue: str) -> set[str]:
+    """Exclude our results and outbound asks, which can name us as their sender."""
+    return {
         op["comment"]
         for op in ledger["ops"].values()
-        if op.get("kind") == "route" and op.get("issue") == issue and isinstance(op.get("comment"), str)
+        if op["kind"] in {"route", "clear"} and op.get("issue") == issue and isinstance(op.get("comment"), str)
     }
-    if clear_comment:
-        own.add(clear_comment)
-    return own
 
 
 def _refuse_newer_asks(
     identity: Identity, linear: AgentLinear, record: dict[str, Any], since: str, own_comments: set[str]
 ) -> None:
-    """Refuse when another team's ask to us arrived after this clear began (a concurrent route)."""
+    """Include the first millisecond of the handoff despite the query's strict gt."""
+    since = _iso(datetime.fromisoformat(since) - timedelta(milliseconds=1))
     for comment in linear.comments_after(record["id"], since):
         if comment["id"] in own_comments:
             continue
-        if any(not _is_none(v) for v in _needs_values(comment["body"])) and _names_us(comment["body"], identity):
+        body = re.sub(r"\r\n?|[\u2028\u2029]", "\n", comment["body"])
+        if any(not _is_none(v) for v in _needs_values(body)) and _names_us(body, identity):
             raise Refused(f"comment {comment['id']} is a newer ask to {identity.display}; keep the endpoint")
 
 
@@ -983,11 +1069,7 @@ def _pending_from_dict(raw: object) -> ProtocolUpdate | None:
 
 def _load_protocol_state(path: Path) -> dict[str, Any]:
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        with os.fdopen(fd, "rb") as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                return _empty_protocol_state()
-            raw = handle.read(PROTOCOL_STATE_MAX_BYTES + 1)
+        raw, _ = _read_regular(path, PROTOCOL_STATE_MAX_BYTES)
         value = strict_json_bytes(raw, max_bytes=PROTOCOL_STATE_MAX_BYTES)
     except (OSError, DataError):
         return _empty_protocol_state()
@@ -995,6 +1077,7 @@ def _load_protocol_state(path: Path) -> dict[str, Any]:
     if (
         not isinstance(value, dict)
         or not (required <= set(value) <= (required | {"pending"}))
+        or not is_plain_int(value["schema_version"])
         or value["schema_version"] != PROTOCOL_STATE_SCHEMA_VERSION
         or not isinstance(value["protocol_version"], str)
         or not _valid_digest(value["protocol_sha256"])
@@ -1130,15 +1213,25 @@ def pending_protocol_receipt(
     return render_protocol_update(update, when=when, zone=zone) if update is not None else None
 
 
-def consume_protocol_update(state_dir: Path, root: Path, session: str = "") -> ProtocolUpdate | None:
+def consume_protocol_update(
+    state_dir: Path, root: Path, session: str = "", *,
+    expected: ProtocolUpdate | None = None, now: datetime | None = None,
+) -> ProtocolUpdate | None:
     path = protocol_state_path(state_dir, root)
     try:
         with _flock(path.with_suffix(".lock")):
             state = _load_protocol_state(path)
-            raw = state["pending"].pop(session, None)
-            if raw is not None:
+            pending = state["pending"]
+            before = len(pending)
+            _expire_pending_updates(pending, now if now is not None else _now())
+            current = _pending_from_dict(pending.get(session))
+            if current is not None and (expected is None or expected == current):
+                del pending[session]
+            else:
+                current = None
+            if len(pending) != before:
                 _save_protocol_state(path, state)
-            return _pending_from_dict(raw)
+            return current
     except OSError:
         return None
 
@@ -1309,8 +1402,9 @@ def _hook_in(settings: object) -> bool:
 
 def hook_installed(settings_path: Path) -> bool:
     try:
-        return _hook_in(json.loads(settings_path.read_text(encoding="utf-8")))
-    except (OSError, ValueError):
+        raw, _ = _read_regular(settings_path, SETTINGS_MAX_BYTES, single_link=True)
+        return len(raw) <= SETTINGS_MAX_BYTES and _hook_in(json.loads(raw.decode("utf-8")))
+    except (OSError, UnicodeDecodeError, ValueError, Refused, RecursionError):
         return False
 
 
@@ -1545,6 +1639,8 @@ def scan(
     ok = True
     if phase == "close":
         ledger = ledger_read(state_dir, identity.root)
+        # Filter the private copy only. A scan never consumes the ledger.
+        _filter_expired_ops(ledger, when or _now())
         pending = pending_routes(ledger, session)
         unfinished = incomplete_ops(ledger, session)
         for op in unfinished:
@@ -1658,7 +1754,7 @@ def acknowledge(
     pending_update = pending_protocol_update(state_dir, root, session, now=now)
     update_shown = has_trailing_protocol_update(message, pending_update) if pending_update is not None else True
     if pending_update is not None and update_shown:
-        consume_protocol_update(state_dir, root, session)
+        consume_protocol_update(state_dir, root, session, expected=pending_update, now=now)
 
     def mutate(ledger: dict[str, Any]) -> str | None:
         _expire(ledger, state_dir, root, now)
@@ -1682,7 +1778,7 @@ def acknowledge(
             return None
         if retried:
             if not update_shown and pending_update is not None:
-                consume_protocol_update(state_dir, root, session)
+                consume_protocol_update(state_dir, root, session, expected=pending_update, now=now)
                 _log_miss(state_dir, root, "missing-protocol-frame", [pending_update.protocol_version])
             if missing or fresh:
                 issues = sorted(
@@ -1780,6 +1876,7 @@ def frame(
         )
 
     def mutate(ledger: dict[str, Any]) -> tuple[tuple[Route, ...], list[dict[str, Any]]]:
+        _expire(ledger, state_dir, identity.root, when or _now())
         _mark_rung(ledger, identity, session, marks)
         rows = pending_routes(ledger, session)
         unfinished = incomplete_ops(ledger, session)
@@ -1791,7 +1888,7 @@ def frame(
 
     rows, unfinished = ledger_update(state_dir, identity.root, mutate)
     update = (
-        consume_protocol_update(state_dir, identity.root, session)
+        consume_protocol_update(state_dir, identity.root, session, now=when)
         if ack
         else pending_protocol_update(state_dir, identity.root, session, now=when)
     )
@@ -1811,8 +1908,16 @@ def frame(
 
 def _log_miss(state_dir: Path, root: Path, kind: str, issues: list[str]) -> None:
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (state_dir / "misses.log").open("a", encoding="utf-8") as handle:
-        handle.write(f"{_iso(_now())} {root} {kind} {','.join(issues)}\n")
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(state_dir / "misses.log", flags | getattr(os, "O_NONBLOCK", 0), 0o600)
+    try:
+        metadata = os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            raise OSError("miss log is not a single-link regular file")
+        with os.fdopen(fd, "a", encoding="utf-8", closefd=False) as handle:
+            handle.write(f"{_iso(_now())} {root} {kind} {','.join(issues)}\n")
+    finally:
+        os.close(fd)
 
 
 # --- hook installation -------------------------------------------------------
@@ -1827,10 +1932,10 @@ def _settings_snapshot(path: Path) -> tuple[bytes | None, os.stat_result | None]
         raise Refused(f"{path} is a symlink; add the Stop hook where it points, by hand")
     if not stat.S_ISREG(metadata.st_mode):
         raise Refused(f"{path} is not a regular file")
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-    with os.fdopen(fd, "rb") as handle:
-        raw = handle.read(SETTINGS_MAX_BYTES + 1)
-        opened = os.fstat(handle.fileno())
+    try:
+        raw, opened = _read_regular(path, SETTINGS_MAX_BYTES)
+    except OSError as exc:
+        raise Refused(f"{path} must be a readable single-link regular file") from exc
     if len(raw) > SETTINGS_MAX_BYTES:
         raise Refused(f"{path} exceeds {SETTINGS_MAX_BYTES} bytes")
     if (opened.st_ino, opened.st_dev) != (metadata.st_ino, metadata.st_dev):
