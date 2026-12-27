@@ -1399,9 +1399,12 @@ def _emit(value: dict[str, object], json_output: bool) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from . import __version__
+
     parser = argparse.ArgumentParser(
         description="Install Ratatosk and render its versioned protocol receipts"
     )
+    parser.add_argument("--version", action="version", version=f"ratatoskctl {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("validate", "plan", "apply", "doctor"):
         command = commands.add_parser(name)
@@ -1412,8 +1415,12 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "apply":
             command.add_argument("--rollback-dir", required=True, type=Path)
             command.add_argument("--non-interactive", action="store_true")
-    receipt = commands.add_parser("receipt")
-    receipt.add_argument("--input", required=True)
+    receipt = commands.add_parser(
+        "receipt",
+        help="render a receipt from a JSON file or stdin",
+        epilog="To pipe JSON through stdin, use ratatoskctl receipt --input -",
+    )
+    receipt.add_argument("--input", required=True, metavar="FILE|-", help="JSON file path or - for stdin")
     receipt.add_argument("--json", action="store_true")
     protocol = commands.add_parser("protocol")
     protocol.add_argument("--json", action="store_true")
@@ -1481,7 +1488,19 @@ def main(argv: list[str] | None = None) -> int:
             if args.input == "-":
                 raw = sys.stdin.buffer.read(RECEIPT_INPUT_MAX_BYTES + 1)
             else:
-                with Path(args.input).open("rb") as handle:
+                path = Path(args.input)
+                if args.input.lstrip().startswith("{"):
+                    try:
+                        exists = path.exists()
+                    except OSError:
+                        # Inline JSON can exceed the filesystem's filename limit.
+                        exists = False
+                    if not exists:
+                        raise DataError(
+                            "--input expects a file path or '-' for stdin, not inline JSON "
+                            "(pipe JSON to: ratatoskctl receipt --input -)"
+                        )
+                with path.open("rb") as handle:
                     raw = handle.read(RECEIPT_INPUT_MAX_BYTES + 1)
             from .agent import host_zone
 

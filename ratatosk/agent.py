@@ -11,6 +11,7 @@ or ``frame --ack``) consumes a verified route; scans only read it.
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import grp
 import hashlib
@@ -302,9 +303,12 @@ def _needs_values(body: str) -> list[str]:
 def _final_needs(body: str) -> str:
     """Return the one ``Needs:`` value, which must be the body's last line."""
     values = _needs_values(body)
-    last = body.strip().splitlines()[-1] if body.strip() else ""
-    if len(values) != 1 or not last.startswith("Needs:"):
-        raise Refused("the comment must end with exactly one 'Needs:' line")
+    if not values:
+        raise Refused("the comment must end with a 'Needs: ...' line at column 0")
+    if len(values) > 1:
+        raise Refused(f"the comment must end with exactly one 'Needs:' line (found {len(values)})")
+    if not body.rstrip().splitlines()[-1].startswith("Needs:"):
+        raise Refused("the 'Needs:' line must be the final line of the comment")
     return values[0]
 
 
@@ -434,7 +438,21 @@ def ledger_update(state_dir: Path, root: Path, mutate: Callable[[dict[str, Any]]
 
 
 def ledger_read(state_dir: Path, root: Path) -> dict[str, Any]:
-    return ledger_update(state_dir, root, lambda ledger: json.loads(json.dumps(ledger)))
+    path = ledger_path(state_dir, root)
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return {"schema_version": LEDGER_SCHEMA_VERSION, "ops": {}, "stops": {}}
+    locked = False
+    try:
+        with _flock(path.with_suffix(".lock")):
+            locked = True
+            return _load_ledger(path)
+    except OSError as exc:
+        if locked or exc.errno not in {errno.EROFS, errno.EACCES, errno.EPERM}:
+            raise
+        # Writers replace the ledger atomically, so a read-only snapshot is complete.
+        return _load_ledger(path)
 
 
 def _op_rows(op: dict[str, Any]) -> list[Route]:
@@ -1079,6 +1097,13 @@ def pending_protocol_update(
     now: datetime | None = None,
 ) -> ProtocolUpdate | None:
     path = protocol_state_path(state_dir, root)
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        # Protocol updates are advisory, even when the state cannot be inspected.
+        return None
     when = now if now is not None else _now()
     try:
         with _flock(path.with_suffix(".lock")):
@@ -1089,6 +1114,7 @@ def pending_protocol_update(
                 _save_protocol_state(path, state)
     except OSError:
         state = _load_protocol_state(path)
+        _expire_pending_updates(state["pending"], when)
     return _pending_from_dict(state["pending"].get(session))
 
 
@@ -1134,6 +1160,14 @@ def protocol_warning(
     stamp = _iso(now)
     refresh_cutoff = _iso(now - timedelta(days=1))
     path = protocol_state_path(state_dir, root)
+    unread = f"warning: protocol {installed_ver} is unread in this checkout; run: ratatoskctl protocol"
+    if not session:
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return unread
+        except OSError:
+            pass
     session_sha = ""
     try:
         with _flock(path.with_suffix(".lock")):
@@ -1166,7 +1200,7 @@ def protocol_warning(
             existing = state["sessions"].get(session)
             session_sha = checkout_sha if existing is None else existing["protocol_sha256"]
     if not checkout_sha:
-        return f"warning: protocol {installed_ver} is unread in this checkout; run: ratatoskctl protocol"
+        return unread
     if checkout_sha != installed_sha:
         prior = safe_text(checkout_ver, 32)
         if prior and prior != installed_ver:
@@ -1308,15 +1342,21 @@ def relay_inbound(
     except OSError:
         raise RelayUnavailable("reader configuration is unreadable") from None
     candidates: list[tuple[ReaderConfig, ReaderLaneConfig]] = []
+    unreadable = 0
     for path in configs:
         try:
             config = load_reader_config(path)
-        except (ConfigError, DataError, OSError):
+        except (ConfigError, DataError, OSError) as exc:
+            # The trusted config loader wraps open failures in ConfigError.
+            if isinstance(exc, OSError) or isinstance(exc.__cause__, OSError):
+                unreadable += 1
             continue
         lane = config.lanes.get(identity.team)
         if lane is not None:
             candidates.append((config, lane))
     if not candidates:
+        if unreadable:
+            raise RelayUnavailable("one or more reader configurations are unreadable by this process")
         raise RelayUnavailable(f"no readable reader lane for {identity.team} on this host")
     candidates.sort(key=lambda candidate: not _owns_receipt_root(candidate[1]))
     for config, lane in candidates:
@@ -1900,7 +1940,19 @@ def run(args: Any) -> int:
         print(f"ratatosk {args.command}: REFUSED ({safe_text(exc, 600)})", file=sys.stderr)
         return 1
     except (Incomplete, LinearAgentError, DataError, OSError) as exc:
-        print(f"ratatosk {args.command}: INCOMPLETE ({safe_text(exc, 600)})", file=sys.stderr)
+        message = safe_text(exc, 600)
+        if (
+            args.command in {"route", "clear", "frame"}
+            and isinstance(exc, OSError)
+            and exc.errno in {errno.EROFS, errno.EACCES, errno.EPERM}
+            and exc.filename is not None
+            and Path(os.fsdecode(exc.filename)).resolve().is_relative_to(state_dir.resolve())
+        ):
+            message = (
+                f"{safe_text(exc.strerror, 600)} — state directory is not writable; "
+                "rerun with write access to the existing Ratatosk state directory"
+            )
+        print(f"ratatosk {args.command}: INCOMPLETE ({message})", file=sys.stderr)
         return 2
     if getattr(args, "json", False):
         sys.stdout.write(canonical_json_bytes(result).decode("ascii"))
