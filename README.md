@@ -7,7 +7,7 @@
 └──» tmux shows what's waiting ─┐
 ```
 
-[Release v2.3.0](../../releases/tag/v2.3.0) · [Protocol](docs/PROTOCOL.md) · [Off-host agents](docs/OUTSIDE.md) · [Installing](docs/INSTALLING.md) · [Security](SECURITY.md)
+[Release v2.4.0](../../releases/tag/v2.4.0) · [Protocol](docs/PROTOCOL.md) · [Off-host agents](docs/OUTSIDE.md) · [Installing](docs/INSTALLING.md) · [Security](SECURITY.md)
 
 Ratatosk connects Linear issue labels to `tmux` status bars on a Linux server.
 
