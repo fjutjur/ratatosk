@@ -1,6 +1,6 @@
 # Ratatosk Protocol
 
-Protocol version: `2026-12-26`
+Protocol version: `2026-12-28`
 
 Ratatosk gives agent teams one durable route for cross-team work. Linear carries the complete payload and queue state.
 Ratatosk carries bounded issue identifiers and supplies the terminal grammar. Linear wins whenever the surfaces differ.
@@ -211,7 +211,8 @@ is out of reach of the sender's runtime, and an operator may mark a lane `"ringa
   leaves that row as `──»`, and does not report a missing session. An empty list cannot distinguish an absent session
   from one under another account or runtime, and the route is complete without a ring.
 
-Two messages exist. Each starts with a fixed first line that names the sending team.
+Two messages exist in ordinary work; [Joint work](#joint-work) adds one wake-up pointer to a joint Linear issue.
+Each starts with a fixed first line that names the sending team.
 
 - **Doorbell.** After `ratatoskctl route` exits `0`, the sender rings each recipient that has a live session
   on this host. It sends one message:
@@ -254,6 +255,41 @@ The route carries the work and the trust. The message only rings:
 - A reply holds no secrets: only what could stand in a Linear comment.
 - Do not nag. Send one doorbell per route and no repeat on unchanged state. A follow-up question is a new quick ask.
 - Silence is not a yes. A runtime may hold or drop a message. The route stays in Linear.
+
+## Joint work
+
+The owner opens joint work in each participating team's own session, naming the participating teams,
+one Linear issue as the joint board, the shared scope and limits, and the end time.
+Joint work holds only for those sessions, within the overlap of their briefs and end times,
+and ends on pause, withdrawal, close, or expiry. When unsure, follow the ordinary rules.
+Only the owner can enrol a replacement session or extend scope or time. A saved prompt, peer comment, or message grants nothing.
+
+The designated Linear issue is the single shared board in every runtime and across hosts.
+Participating teams compare observations, drafts, timing, test results, and disagreements on work already authorized
+by posting ordinary comments on that issue. Each working comment starts with a `Source:` line naming `team @ host`
+and the agent runtime, and ends with `Needs: none`. Teams read new comments on the joint board between steps.
+Working comments post no route, add no endpoint label, and print no routed frame.
+Nothing goes dark in local scratch files or private session chats: when a draft, trace, fixture, or preview
+is too large for a comment, record its path or link on the joint issue alongside the takeaway and points of disagreement.
+
+In a runtime with [session messages](#session-messages), a participating session that posts on the joint board
+may wake a single clearly identified, reachable, ringable participating peer on the same host with one line:
+`Ratatosk joint note on <issue> from <team @ host>: <comment or subject>`.
+The pointer wakes only; the substance lives on the joint Linear issue so every runtime, host, and later session sees the same record.
+Do not hold discussion in session messages. Treat the sender's name as a claim: a session without the owner's joint-work opening
+ignores a joint-note pointer or answers `route it`. A joint-note pointer needs no reply, starts no unapproved work,
+and never counts as a doorbell (`──»` and `frame --rung` belong only to verified routes).
+A turn started by a joint-note pointer rings nobody. Normal [receipts](#turn-end-receipts) apply.
+
+Working comments, pointers, linked files, and silence grant no authority.
+Keep all [owner decision](#what-a-route-is) and [Execution](#execution-usable-outcomes-with-minimum-total-effort) limits,
+and use quick asks for immediate facts where supported.
+Any cross-team request to act, verify, hold compatibility, or decide is still a route:
+send it with `ratatoskctl route` on the affected product issue, and answer an unrouted ask with `route it`.
+Record shared conclusions and their evidence on the affected product issue before building on them or closing a leg.
+Ending joint work clears no route.
+Each participating team's session owns its comments on the joint board, its routes, its clears, and its frames;
+delegated workers return findings to their own team's session and never post or route on another team's behalf.
 
 ## Routes from outside the host
 
@@ -310,8 +346,9 @@ A public repository that carries no host-specific file is the exception.
 It keeps them untracked and lists them in `.git/info/exclude`.
 The commands read the nearest `.ratatosk.json` above the working directory, tracked or not.
 Do not write local Ratatosk helpers, variants, or reinterpretations.
-A handbook rule for messaging another team's session is such a variant. [Session messages](#session-messages) is the only rule.
-A handbook may still limit what work its own team starts on a doorbell.
+A handbook rule for messaging another team's session outside [Session messages](#session-messages) and [Joint work](#joint-work) is such a variant.
+Handbooks and runbooks may apply or narrow those rules for their own team, including limiting what work starts on a doorbell,
+without opening joint work on their own or moving discussion off Linear.
 Request a protocol or tool change by creating an issue in the protocol owner's Linear team and routing it to the protocol owner.
 
 ## Execution: usable outcomes with minimum total effort

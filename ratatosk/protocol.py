@@ -14,7 +14,7 @@ from . import __version__
 from .common import DataError, is_plain_int, require_exact_keys, strict_json_bytes
 
 
-PROTOCOL_VERSION = "2026-12-26"
+PROTOCOL_VERSION = "2026-12-28"
 PROTOCOL_INSTALL_PATH = Path("/usr/local/share/doc/ratatosk/PROTOCOL.md")
 RECEIPT_REQUEST_SCHEMA_VERSION = 2
 LEGACY_RECEIPT_REQUEST_SCHEMA_VERSION = 1

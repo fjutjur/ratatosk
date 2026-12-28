@@ -54,6 +54,20 @@ class ProtocolTests(unittest.TestCase):
                 with self.subTest(handbook=handbook, line=line):
                     self.assertIn(line, text)
 
+    def test_joint_work_uses_designated_linear_issue_and_preserves_stanza_digest(self) -> None:
+        stanza_digest = hashlib.sha256(
+            ("\n".join(turn_end_stanza()) + "\n").encode("utf-8")
+        ).hexdigest()
+        self.assertEqual(
+            stanza_digest,
+            "bd5fb59138c3102dac4bb7755333286af7af79300b7e694526ac4a0d31d5d5b9",
+        )
+        text = protocol_bytes().decode("utf-8")
+        self.assertIn("## Joint work\n", text)
+        self.assertIn("[Joint work](#joint-work)", text)
+        self.assertIn("one Linear issue as the joint board", text)
+        self.assertIn("Ratatosk joint note on <issue> from <team @ host>:", text)
+
     def test_timestamp_uses_same_instant_in_oslo_and_utc(self) -> None:
         summer = datetime(2026, 8, 25, 6, 17, 33, tzinfo=timezone.utc)
         winter = datetime(2026, 1, 25, 6, 17, 33, tzinfo=timezone.utc)
